@@ -705,3 +705,13 @@ prod only on the owner's merge.
 ## [2027-01-01] KAN-304 | Firebase preview browsers
 Added a separate desktop and mobile Chromium check with offline fixtures,
 pinned schedule baselines and redacted failures. See [CI/CD](wiki/ci-cd.md).
+
+## [2027-01-01] KAN-305 | Production smoke tests after Firebase deploy
+Added `tests/smoke/run.mjs` and `tests/smoke/test.mjs`. The smoke runner reuses
+`tests/preview/check.mjs` and `plans.json` and targets `https://gw-church.org`
+with up to three Playwright attempts (30 s between retries) to handle CDN
+propagation. A `--fixtures` mode exercises the browser logic against local site
+files without hitting production. The `smoke` job in `prod-deploy.yml` runs after
+both the prod and preprod-mirror deploy steps: unit tests first, then a fixture
+sanity check, then the live smoke run. Wiki: ci-cd.md § Production smoke tests
+(KAN-305) added.

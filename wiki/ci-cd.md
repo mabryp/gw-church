@@ -103,6 +103,40 @@ Deploy targets are committed in `.firebaserc` (`prod` → site `gw-church`,
 two-entry array in `firebase.json`. See [Migration](migration.md) § Hosting
 environments for URLs and the manual CLI commands.
 
+## Production smoke tests (KAN-305)
+
+After both the prod and preprod-mirror deploys finish, a separate `smoke` job in
+`prod-deploy.yml` runs a Playwright check against the live `gw-church.org` site.
+
+The job:
+1. Runs `tests/smoke/test.mjs` — verifies the plans fixture is intact and that
+   `ORIGIN` in the runner is the canonical production URL, never preprod or web.app.
+2. Runs `tests/smoke/run.mjs --fixtures` — exercises the full browser logic against
+   local site files; catches broken test code before it reaches production.
+3. Runs `tests/smoke/run.mjs` — hits the live site with up to three attempts (30 s
+   between retries) to allow CDN propagation after the Firebase Hosting deploy.
+
+The smoke runner (`tests/smoke/run.mjs`) reuses `tests/preview/check.mjs` and
+`tests/preview/plans.json`. It exercises the same desktop and mobile viewports,
+navigation menu, reading-plan embeds, schedule content and print layout as the PR
+preview check, but targets `https://gw-church.org` directly and adds bounded retries.
+Only known static GETs are forwarded to Hosting; external resources are stubbed and
+link destinations validated without following them. No screenshots, traces or page
+text are collected.
+
+Run the fixture check locally from the repo root (Playwright must be installed):
+```
+node tests/smoke/test.mjs
+node tests/smoke/run.mjs --fixtures
+```
+
+For a live check: `node tests/smoke/run.mjs` (fetches gw-church.org; no credentials needed).
+
+If the smoke job fails after a real deploy, check the GitHub Actions log for the
+failing stage and reason (e.g. `desktop / john-reading-plan / schedule or destination`).
+The smoke suite uses the same fixture data as the preview suite; see the KAN-304
+section for baseline regeneration instructions.
+
 ## Sources
 
 - Owner directives in working session, 2026-07-22.
