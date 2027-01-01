@@ -103,6 +103,83 @@ Deploy targets are committed in `.firebaserc` (`prod` → site `gw-church`,
 two-entry array in `firebase.json`. See [Migration](migration.md) § Hosting
 environments for URLs and the manual CLI commands.
 
+## Production smoke tests (KAN-305)
+
+After the production deploy finishes, a `smoke` job in `prod-deploy.yml` runs
+a Playwright check against the live `gw-church.org` site in parallel with the
+preprod mirror sync. The smoke job depends only on the production deploy; a
+mirror failure cannot suppress verification of a successful production release.
+
+The job:
+1. Runs `tests/smoke/test.mjs` — verifies the plans fixture is intact and that
+   `ORIGIN` in the runner is the canonical production URL, never preprod or web.app.
+2. Runs `tests/smoke/failure-test.mjs` — creates a broken offline fixture, runs
+   the smoke runner against it via a subprocess, and asserts the runner exits with
+   code 1, reports a specific reason code, and contains no raw page content.
+3. Runs `tests/smoke/run.mjs --fixtures` — exercises the full browser logic against
+   the real site files to confirm the happy path before hitting production.
+4. Runs `tests/smoke/run.mjs` — hits the live site with up to three attempts (30 s
+   between retries) to allow CDN propagation after the Firebase Hosting deploy.
+
+The smoke runner (`tests/smoke/run.mjs`) reuses `tests/preview/check.mjs` and
+`tests/preview/plans.json`. It exercises the same desktop and mobile viewports,
+navigation menu, reading-plan embeds, schedule content and print layout as the PR
+preview check, but targets `https://gw-church.org` directly and adds bounded retries.
+Only known static GETs are forwarded to Hosting; external resources are stubbed and
+link destinations validated without following them. No screenshots, traces or page
+text are collected.
+
+Run the fixture check locally from the repo root (Playwright must be installed):
+```
+node tests/smoke/test.mjs
+node tests/smoke/run.mjs --fixtures
+```
+
+For a live check: `node tests/smoke/run.mjs` (fetches gw-church.org; no credentials needed).
+
+If the smoke job fails after a real deploy, check the GitHub Actions log for the
+failing stage and reason (e.g. `desktop / john-reading-plan / schedule or destination`).
+
+### When smoke tests fail
+
+A smoke job failure means the live site did not pass the same checks that pass
+on every merged PR. Before acting, decide whether the change was intentional:
+
+- **Intentional content change** (dates, readings, destinations, plan count):
+  Update the test baselines — see the KAN-304 section for baseline regeneration
+  instructions. Do **not** roll back the Hosting release.
+- **Unintended regression or unreachable site**: Roll back the production Hosting
+  release to restore the last known-good version, then fix the root cause before
+  the next merge.
+
+**To roll back production** (Phillip, or an authorized operator acting under
+Phillip's approval):
+
+1. **Identify the failing release.** Open Firebase Console → project `gw-church` →
+   Hosting → site **gw-church** → **Release history**. Find the release whose
+   timestamp matches the failing `prod-deploy.yml` run. Note the release time and
+   the commit SHA from the GitHub Actions log so the two records align.
+2. **Identify a known-good predecessor.** In the same Release history, select the
+   release immediately before the failing one. Confirm its timestamp corresponds
+   to a prior `prod-deploy.yml` run that produced a passing smoke job (or was
+   manually verified). If no such run exists, stop and ask Phillip before acting.
+3. **Roll back.** Hover over the known-good release, open its three-dot menu,
+   choose **Roll back**, and confirm the target site and release. Firebase creates
+   a new live release pointing to the earlier files — it does not modify Git, the
+   preprod mirror, Firestore data, rules, indexes, or IAM.
+4. **Verify recovery.** From a fresh terminal (no credentials required) run
+   `node tests/smoke/run.mjs` against the live site. All plans must pass on both
+   desktop and mobile before resuming merges. Allow for the cache lifetime
+   (max-age=300) described above.
+5. **Reconcile.** Fix the regression in a new PR (preprod-first, reviewed by
+   Phillip), then merge when smoke passes on the preview. The mirror has its own
+   release history and may need a separate rollback if it drifted.
+
+Only Phillip, or an operator acting under Phillip's explicit approval, may roll
+back or deploy to the production site. See
+[Recover a previous production Hosting release](#recover-a-previous-production-hosting-release)
+for the full Firebase Console procedure.
+
 ## Sources
 
 - Owner directives in working session, 2026-07-22.
