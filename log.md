@@ -701,3 +701,7 @@ us" buttons. Meta description rewritten. Stylesheet: `.beliefs` rules
 removed, "creed layout" block added; version bumped to `?v=20261109d` on all
 13 pages. Branch `feat/what-we-believe` off main; preview on preprod via PR,
 prod only on the owner's merge.
+
+## [2027-01-01] KAN-304 | Firebase preview browsers
+Added a separate desktop and mobile Chromium check with offline fixtures,
+pinned schedule baselines and redacted failures. See [CI/CD](wiki/ci-cd.md).
