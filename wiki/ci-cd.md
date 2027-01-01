@@ -93,3 +93,23 @@ environments for URLs and the manual CLI commands.
 - Owner directives in working session, 2026-07-22.
 - `.github/workflows/preview-deploy.yml`, `.github/workflows/prod-deploy.yml`,
   `.github/workflows/rules-deploy.yml`, `.firebaserc`, `firebase.json`.
+
+## Firebase preview browsers (KAN-304)
+
+This PR check runs on a separate read-only runner after deployment. A successful
+privacy check and no hosting changes produce an explicit no-preview result.
+Suite or workflow edits still exercise the checkout. A missing deployment for
+a site change, including a fork, cannot pass. Phillip reviews and merges manually.
+
+From the repository root run the fixture step in `.github/workflows/preview-deploy.yml`.
+For a deployed channel set `PREVIEW_URL` to its HTTPS preprod preview root and
+run `node tests/preview/run.mjs`. Chromium exercises desktop and touch navigation
+and print CSS. Only known static GETs go to Hosting. External resources are
+stubbed and link destinations checked without following them. No screenshots,
+traces, raw browser messages or page contents are collected.
+
+After reviewing intentional edits to dates, day labels, readings or destinations,
+compare `python3 tests/preview/baseline.py` with `tests/preview/plans.json`.
+Review the affected weeks and links before updating the counts and hashes.
+CI never regenerates expectations. For failures reproduce the reported plan
+and viewport locally, correct the site or expectations, then rerun the check.

@@ -5,12 +5,12 @@ name: Deploy PR preview
 
 on:
   pull_request:
-    paths:
-      - "site/**"
-      - "firebase.json"
 
 jobs:
   privacy:
+    outputs:
+      site: ${{ steps.changes.outputs.site }}
+      suite: ${{ steps.changes.outputs.suite }}
     name: Preview privacy check
     permissions:
       contents: read
@@ -21,6 +21,22 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed() {
+            if git diff --quiet "$BASE" HEAD -- "$@"; then
+              echo false
+            else
+              test "$?" = 1 || exit 1
+              echo true
+            fi
+          }
+          site=$(changed site/ firebase.json)
+          suite=$(changed tests/preview/ .github/workflows/preview-deploy.yml)
+          echo "site=$site" >> "$GITHUB_OUTPUT"
+          echo "suite=$suite" >> "$GITHUB_OUTPUT"
       - name: Test detector and inspect public changes
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -31,7 +47,9 @@ jobs:
   preview:
     needs: privacy
     # PRs from forks don't get the secret; only same-repo branches deploy.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: needs.privacy.outputs.site == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+    outputs:
+      url: ${{ steps.firebase_deploy.outputs.details_url }}
     runs-on: ubuntu-latest
     permissions:
       checks: write
@@ -82,3 +100,41 @@ jobs:
               pull_number: context.issue.number,
               body: updated,
             });
+
+  browsers:
+    name: Firebase preview browsers
+    needs: [privacy, preview]
+    if: always()
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check deployment outcome
+        env:
+          PRIVACY: ${{ needs.privacy.result }}
+          SITE: ${{ needs.privacy.outputs.site }}
+          DEPLOY: ${{ needs.preview.result }}
+        run: |
+          test "$PRIVACY" = success
+          if [ "$SITE" = false ]; then
+            echo "No site change — no Firebase preview required." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            test "$SITE" = true && test "$DEPLOY" = success
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: needs.privacy.outputs.site == 'true' || needs.privacy.outputs.suite == 'true'
+        with:
+          persist-credentials: false
+      - name: Test fixtures on desktop and mobile
+        if: needs.privacy.outputs.site == 'true' || needs.privacy.outputs.suite == 'true'
+        run: |
+          node tests/preview/test.mjs
+          npm install --prefix tests/preview --no-save --ignore-scripts --no-audit playwright@1.56.1
+          tests/preview/node_modules/.bin/playwright install chromium
+          node tests/preview/run.mjs --fixtures
+      - name: Verify deployed preview
+        if: needs.privacy.outputs.site == 'true'
+        env:
+          PREVIEW_URL: ${{ needs.preview.outputs.url }}
+        run: node tests/preview/run.mjs
