@@ -25,9 +25,10 @@ try {
   // Must exit non-zero.
   assert.equal(code, 1, 'smoke runner must exit 1 on failure (got ' + code + ')');
 
-  // Must report the specific failing stage and a known reason code.
-  assert.match(out, /Failed .+ \/ home overflow/,
-    'stderr must report home overflow; got: ' + out.slice(0, 300));
+  // Must report the exact failing stage and reason code.
+  // desktop runs before mobile; john-reading-plan is first in plans.json.
+  assert.match(out, /Failed desktop \/ john-reading-plan \/ home overflow/,
+    'stderr must report exact stage and reason; got: ' + out.slice(0, 300));
 
   // Must not include raw page content or internal error details.
   assert.doesNotMatch(out, /<html|outerHTML|innerHTML|document\.body/,
