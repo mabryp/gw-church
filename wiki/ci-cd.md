@@ -35,11 +35,10 @@ the GitHub repo.
    `.github/workflows/rules-deploy.yml`, runs `firebase deploy --only
    firestore` when `firestore.rules` or `firestore.indexes.json` change on
    `main`. Rules are project-wide (one database behind prod, preprod and
-   every preview channel), so they never deploy from a PR. The service
-   account has `roles/firebaserules.admin` and `roles/datastore.viewer`
-   for this step, but the first run (2026-09-05) failed: it also needs
-   `roles/serviceusage.serviceUsageViewer` so the CLI can check the
-   Firestore API is enabled. See the poll page § Deploying the rules.
+   every preview channel). This workflow runs only on pushes to main.
+   Its first run on 2026-09-05 failed during the Firestore API status
+   check. That failure does not establish whether a rules release or an
+   index change would be authorized today.
 
 Wiki/log/CLAUDE.md-only commits deploy nothing (the hosting workflows
 path-filter on `site/**` and `firebase.json`; the rules workflow on the two
@@ -57,21 +56,37 @@ mitigations, both in the 2026-09-05 cache PR: `firebase.json` sets
 page links the stylesheet as `/css/style.css?v=YYYYMMDD` — **bump that
 query string whenever `style.css` changes** so browsers fetch it at once.
 
-## Credentials
+## Recover a previous production Hosting release
 
-- Service account: `github-action-hosting@gw-church.iam.gserviceaccount.com`
-  (created 2026-07-22 via gcloud, key `bef7a02e...`).
-- Roles (minimal): `roles/firebasehosting.admin`,
-  `roles/serviceusage.apiKeysViewer` on project `gw-church`; plus
-  `roles/firebaserules.admin` and `roles/datastore.viewer` (added
-  2026-09-05) for the Firestore rules workflow.
-- Key stored ONLY as GitHub Actions secret
-  `FIREBASE_SERVICE_ACCOUNT_GW_CHURCH` on mabryp/gw-church; the local key file
-  was deleted after upload. Rotate: create a new key with
-  `gcloud iam service-accounts keys create`, re-run `gh secret set`, delete
-  the old key with `gcloud iam service-accounts keys delete`.
-- Anyone with repo write access can trigger preprod preview deploys (intended)
-  and could modify workflows — grant write access deliberately.
+For Phillip or an authorized operator with Phillip's approval. Use the
+[Firebase Hosting rollback procedure](https://firebase.google.com/docs/hosting/manage-hosting-resources)
+when a production release must be replaced by a retained version.
+
+1. Coordinate a pause on site merges and check for pending Hosting deploys.
+   In Firebase Console, open project `gw-church` → Hosting. Select site
+   **gw-church** and verify the domain **gw-church.org** and **live** channel.
+   Do not select the preprod mirror or a PR channel.
+2. In **Release history**, record the current release time and version ID
+   privately. Match a retained, known-good release to the last verified
+   production deployment by time and version. If the version is missing
+   or uncertain, stop and ask Phillip to review recovery options.
+3. Hover over that earlier release, open its three-dot menu, choose
+   **Roll back** and confirm the selected site and release. Firebase creates
+   a new release pointing to the earlier version.
+4. Check that the new live entry has the chosen version ID. Verify the
+   affected page, homepage and assets on the production domain with a fresh
+   browser session. Allow for the cache lifetime above. Record the result
+   privately and escalate any mismatch before resuming releases.
+5. Reconcile `main` through a reviewed fix or revert before the next site
+   deployment can reintroduce the issue. The mirror has its own history.
+   Hosting rollback leaves Git, Firestore data, rules, indexes and IAM unchanged.
+
+## Deployment access
+
+Workflow targets describe intended destinations. GitHub job permissions
+govern the GitHub token. Neither proves the effective permissions of the
+Firebase deployment identity. Treat historical setup notes as dated evidence.
+Keep current principal mappings, policy exports and access reviews private.
 
 ## Enforcement
 
