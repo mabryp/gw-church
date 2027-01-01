@@ -1,6 +1,10 @@
 # PR preview: every pull request that touches the site gets its own temporary
 # preview URL (a Firebase preview channel on the gw-church-preprod site).
 # The action posts the URL as a comment on the PR. Channels expire in 7 days.
+#
+# Gate: both the privacy check and the Grok security verdict must pass before
+# any preview is deployed.  The security job fetches check_security.py from
+# origin/main so a PR cannot bypass the check by modifying the script.
 name: Deploy PR preview
 
 on:
@@ -44,10 +48,78 @@ jobs:
           python3 -I .github/check_privacy.py --test
           python3 -I .github/check_privacy.py "$BASE"
 
-  preview:
+  security:
+    name: Grok security verdict
     needs: privacy
-    # PRs from forks don't get the secret; only same-repo branches deploy.
-    if: needs.privacy.outputs.site == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+    if: always() && needs.privacy.outputs.site == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.run_check.outputs.verdict }}
+      reviewed_sha: ${{ steps.run_check.outputs.reviewed_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Use check_security.py from origin/main so this PR cannot weaken the
+      # check by modifying the script.  If the script does not exist on main
+      # (first bootstrap merge), fail closed — Phillip merges that PR directly.
+      - name: Load trusted check_security.py from main
+        run: |
+          if ! git show origin/main:.github/check_security.py \
+               > /tmp/check_security.py 2>/dev/null; then
+            echo "::error::check_security.py not found on origin/main; cannot run security check."
+            exit 1
+          fi
+          echo "Using check_security.py from origin/main"
+      - name: Run security check
+        id: run_check
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          GITHUB_SHA: ${{ github.sha }}
+          PRIVACY_RESULT: ${{ needs.privacy.result }}
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+        run: |
+          CHECK_EXIT=0
+          python3 -I /tmp/check_security.py --test \
+            && python3 -I /tmp/check_security.py "$BASE" \
+            || CHECK_EXIT=$?
+          if [ -f security-verdict.json ]; then
+            VERDICT=$(python3 -c \
+              "import json; v=json.load(open('security-verdict.json')); print(v.get('verdict','fail'))" \
+              2>/dev/null || echo "fail")
+            SHA=$(python3 -c \
+              "import json; v=json.load(open('security-verdict.json')); print(v.get('reviewed_sha',''))" \
+              2>/dev/null || echo "")
+          else
+            VERDICT="fail"
+            SHA=""
+          fi
+          echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
+          echo "reviewed_sha=$SHA" >> "$GITHUB_OUTPUT"
+          exit $CHECK_EXIT
+      - name: Upload verdict artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-verdict
+          path: security-verdict.json
+          if-no-files-found: ignore
+
+  preview:
+    needs: [privacy, security]
+    # Deploy only for same-repo PRs (forks have no secret access), when both
+    # checks passed, and when the reviewed SHA matches the CI-reported SHA.
+    if: >-
+      needs.privacy.outputs.site == 'true' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.privacy.result == 'success' &&
+      needs.security.result == 'success' &&
+      needs.security.outputs.verdict == 'pass' &&
+      needs.security.outputs.reviewed_sha == github.sha
     outputs:
       url: ${{ steps.firebase_deploy.outputs.details_url }}
     runs-on: ubuntu-latest
