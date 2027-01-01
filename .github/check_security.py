@@ -19,14 +19,15 @@ PROVIDER = "xai"
 API_BASE = "https://api.x.ai/v1"
 MODEL = "grok-3"
 _APPROVED_PROVIDERS = frozenset({"xai"})
-_APPROVED_MODELS = frozenset({"grok-3", "grok-3-fast", "grok-2"})
+_APPROVED_MODELS = frozenset({"grok-3"})
+_PROVIDER_ENDPOINTS = {"xai": "api.x.ai"}
 
 CHECK_NAME = "grok-security-v1"
 SCHEMA_VERSION = "1"
 TIMEOUT_SECONDS = 30
 MAX_DIFF_BYTES = 32_000
 
-# ── PII patterns (mirrored from check_privacy.py for pre-flight redaction) ────
+# ── PII patterns ──────────────────────────────────────────────────────────────
 _PATTERNS = {
     "email": r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}\b",
     "phone": r"(?<!\d)(?:\+?1[ .-]*)?\(?[2-9]\d{2}\)?[ .-]*[2-9]\d{2}[ .-]*\d{4}(?!\d)",
@@ -35,13 +36,19 @@ _PATTERNS = {
                        r"way|ct|court|pl|place|cir|circle|trail|trl|pkwy|parkway|hwy|highway)\b"),
     "PO box": r"\bp\.?\s*o\.?\s*box\s+\d+\b",
     "SSN format": r"\b\d{3}-\d{2}-\d{4}\b",
-    "birth date": r"\b(?:dob|date of birth|birthday)\b[\s:=]+(?:\d|[a-z]+\s+\d)",
+    "birth date": r"\b(?:dob|date of birth|birthday)\b[\s:=]+[^\n\r]{1,20}",
     "private key": r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----",
+    "api credential": r"(?:api[_-]?key|api[_-]?secret|client[_-]?secret)\s*[=:]\s*[A-Za-z0-9+/=_-]{16,}",
+    "auth token": r"(?:bearer|authorization)\s+[A-Za-z0-9+/=_.\\-]{20,}",
 }
 _OFFICE_SAFE = frozenset({
     "staff@gw-church.org", "2106745703",
     "6623 five palms drive", "6623 five palms dr",
 })
+
+# Compiled regexes for stateful PEM-block detection across diff lines.
+_PEM_BEGIN = re.compile(r"-----BEGIN [A-Z0-9][A-Z0-9 ]*-----")
+_PEM_END = re.compile(r"-----END [A-Z0-9][A-Z0-9 ]*-----")
 
 _PROMPT = (
     "You are a security reviewer for a public church website. "
@@ -57,7 +64,7 @@ _PROMPT = (
 
 
 def verify_provider_scope():
-    """Reject unapproved providers or models before any external call."""
+    """Reject unapproved providers, models, or API endpoint domains."""
     if PROVIDER not in _APPROVED_PROVIDERS:
         raise RuntimeError(
             f"Unapproved provider {PROVIDER!r}. Approved: {sorted(_APPROVED_PROVIDERS)}"
@@ -66,10 +73,21 @@ def verify_provider_scope():
         raise RuntimeError(
             f"Unapproved model {MODEL!r}. Approved: {sorted(_APPROVED_MODELS)}"
         )
+    expected_domain = _PROVIDER_ENDPOINTS.get(PROVIDER)
+    if expected_domain and expected_domain not in API_BASE:
+        raise RuntimeError(
+            f"API_BASE {API_BASE!r} does not match expected domain "
+            f"{expected_domain!r} for provider {PROVIDER!r}"
+        )
+
+
+def _sanitize_external(text, max_len=200):
+    """Redact PII and truncate text sourced from an external API before writing."""
+    return redact(str(text))[:max_len]
 
 
 def redact(text):
-    """Replace PII matches with [REDACTED:kind] before sending to external APIs."""
+    """Replace PII matches with [REDACTED:kind] (plain text, not diff)."""
     result = html.unescape(unquote(text))
     for kind, pattern in _PATTERNS.items():
         def _replace(m, kind=kind):
@@ -81,8 +99,58 @@ def redact(text):
     return result
 
 
+def redact_diff(diff_text):
+    """Redact PII from a git diff, including full multi-line PEM blocks.
+
+    Strips the diff line prefix (+/-/space) before redacting content, then
+    re-attaches the prefix. PEM blocks spanning multiple lines are replaced
+    with a single [REDACTED:private key] marker.
+    """
+    lines = diff_text.splitlines(keepends=True)
+    result = []
+    in_pem = False
+    pem_prefix = ""
+
+    for line in lines:
+        if line and line[0] in ('+', '-', ' '):
+            prefix = line[0]
+            content = line[1:]
+        elif line.startswith('\\'):
+            result.append(line)
+            continue
+        else:
+            # Hunk headers and diff metadata pass through unchanged.
+            result.append(line)
+            continue
+
+        if in_pem:
+            if _PEM_END.search(content):
+                in_pem = False
+                result.append(pem_prefix + "[REDACTED:private key]\n")
+            # All lines inside a PEM block are dropped and replaced by the marker above.
+            continue
+
+        if _PEM_BEGIN.search(content):
+            in_pem = True
+            pem_prefix = prefix
+            continue
+
+        result.append(prefix + redact(content))
+
+    # PEM block opened but never closed (truncated diff).
+    if in_pem:
+        result.append(pem_prefix + "[REDACTED:private key]\n")
+
+    return "".join(result)
+
+
 def _git(*args):
     return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
+
+
+def _reviewed_sha():
+    """Return the exact commit SHA currently checked out."""
+    return _git("rev-parse", "HEAD").decode().strip()
 
 
 def get_diff(base):
@@ -108,9 +176,7 @@ def call_grok(diff_text, api_key):
         with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
-        raise RuntimeError(
-            f"API error {e.code}: {e.read().decode('utf-8', errors='replace')[:200]}"
-        )
+        raise RuntimeError(f"API error {e.code}")
     except (TimeoutError, OSError, urllib.error.URLError) as e:
         raise RuntimeError(f"API call failed: {e}")
 
@@ -135,21 +201,29 @@ def parse_verdict(api_response):
 
     if obj.get("verdict") not in ("pass", "fail"):
         raise ValueError(f"Invalid verdict value: {obj.get('verdict')!r}")
+    if "findings" not in obj:
+        raise ValueError("Missing required field: findings")
+    if "summary" not in obj:
+        raise ValueError("Missing required field: summary")
+    if not isinstance(obj["findings"], list):
+        raise ValueError(f"'findings' must be a list, got {type(obj['findings']).__name__}")
+    if obj["verdict"] == "pass" and obj["findings"]:
+        raise ValueError("Contradictory verdict: 'pass' with non-empty findings list")
 
     return {
         "verdict": obj["verdict"],
-        "findings": [str(f) for f in obj.get("findings", [])],
-        "summary": str(obj.get("summary", "")),
+        "findings": [_sanitize_external(f) for f in obj["findings"]],
+        "summary": _sanitize_external(obj.get("summary", "")),
     }
 
 
-def _write_verdict(verdict, head_sha, base_sha, findings, summary, redacted):
+def _write_verdict(verdict, reviewed_sha, base_sha, findings, summary, redacted):
     record = {
         "schema_version": SCHEMA_VERSION,
         "check_name": CHECK_NAME,
         "provider": f"{PROVIDER}/{MODEL}",
         "verdict": verdict,
-        "head_sha": head_sha,
+        "reviewed_sha": reviewed_sha,
         "base_sha": base_sha,
         "findings": findings,
         "summary": summary,
@@ -159,12 +233,45 @@ def _write_verdict(verdict, head_sha, base_sha, findings, summary, redacted):
         json.dump(record, fh, indent=2)
 
 
-def run(base, head_sha, api_key):
+def run(base, api_key):
     """Full security check pipeline. Returns 0 (pass) or 1 (fail)."""
+    github_sha = os.environ.get("GITHUB_SHA", "")
+    privacy_result = os.environ.get("PRIVACY_RESULT", "")
+
+    try:
+        head_sha = _reviewed_sha()
+    except Exception as exc:
+        print(f"::error::Could not determine reviewed SHA: {exc}")
+        _write_verdict("fail", "unknown", base, [],
+                       "Could not determine reviewed SHA.", False)
+        return 1
+
+    # Bind verdict to the exact SHA that GitHub reports for this run.
+    if github_sha and head_sha != github_sha:
+        print("::error::SHA mismatch: git HEAD is not the expected commit.")
+        _write_verdict("fail", head_sha, base, [],
+                       "SHA mismatch: reviewed commit does not match reported SHA.", False)
+        return 1
+
     try:
         verify_provider_scope()
     except RuntimeError as exc:
         print(f"::error::{exc}")
+        _write_verdict("fail", head_sha, base, [], str(exc), False)
+        return 1
+
+    # If the privacy job did not pass, skip the external call entirely.
+    if privacy_result and privacy_result != "success":
+        msg = (f"Privacy check did not pass ({privacy_result!r}); "
+               "skipping external API call.")
+        print(f"::error::{msg}")
+        _write_verdict("fail", head_sha, base, [], msg, False)
+        return 1
+
+    if not api_key:
+        msg = "XAI_API_KEY is not set; security check cannot run."
+        print(f"::error::{msg}")
+        _write_verdict("unavailable", head_sha, base, [], msg, False)
         return 1
 
     diff = get_diff(base)
@@ -173,20 +280,33 @@ def run(base, head_sha, api_key):
         _write_verdict("pass", head_sha, base, [], "No site/ changes.", False)
         return 0
 
-    redacted = redact(diff)
+    redacted = redact_diff(diff)
     was_redacted = redacted != diff
-    chunk = redacted.encode("utf-8")[:MAX_DIFF_BYTES].decode("utf-8", errors="replace")
+
+    encoded = redacted.encode("utf-8")
+    if len(encoded) > MAX_DIFF_BYTES:
+        msg = (f"Diff exceeds {MAX_DIFF_BYTES} bytes after redaction; "
+               "refusing to truncate.")
+        print(f"::error::{msg}")
+        _write_verdict("fail", head_sha, base, [], msg, was_redacted)
+        return 1
+
+    chunk = encoded.decode("utf-8", errors="replace")
 
     try:
         raw = call_grok(chunk, api_key)
     except RuntimeError as exc:
         print(f"::error::Grok call failed: {exc}")
+        _write_verdict("fail", head_sha, base, [],
+                       f"Grok call failed: {exc}", was_redacted)
         return 1
 
     try:
         vd = parse_verdict(raw)
     except ValueError as exc:
         print(f"::error::Malformed security verdict: {exc}")
+        _write_verdict("fail", head_sha, base, [],
+                       f"Malformed verdict: {exc}", was_redacted)
         return 1
 
     for finding in vd["findings"]:
@@ -237,9 +357,5 @@ if __name__ == "__main__":
         if not _base:
             print("Usage: check_security.py <base-sha>", file=sys.stderr)
             sys.exit(2)
-        _head = os.environ.get("PR_HEAD_SHA") or os.environ.get("GITHUB_SHA") or "HEAD"
         _key = os.environ.get("XAI_API_KEY", "")
-        if not _key:
-            print("::error::XAI_API_KEY is not set; security check cannot run.")
-            sys.exit(1)
-        sys.exit(run(_base, _head, _key))
+        sys.exit(run(_base, _key))

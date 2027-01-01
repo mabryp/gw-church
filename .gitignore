@@ -3,3 +3,6 @@
 .firebase/
 # Node deps for the rules tests
 node_modules/
+# Python bytecode
+__pycache__/
+*.pyc
