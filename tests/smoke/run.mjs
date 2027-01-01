@@ -3,6 +3,7 @@ import { check, inspect, plans } from '../preview/check.mjs';
 const ORIGIN = 'https://gw-church.org';
 const MAX_ATTEMPTS = 3;
 const RETRY_MS = 30_000;
+const fixturesDir = process.env.SMOKE_FIXTURES_DIR ?? 'site';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let stage = 'setup';
@@ -37,7 +38,7 @@ async function run(local) {
           if (local) {
             const file = path === '/' ? '/index.html' : path.startsWith('/reading-plan/')
               ? path + '/index.html' : Object.hasOwn(plans, slug) ? path + '.html' : path;
-            return await route.fulfill({ path: 'site' + file });
+            return await route.fulfill({ path: fixturesDir + file });
           }
           const get = u => route.fetch({ url: u, maxRedirects: 0, timeout: 15000 });
           let response = await get(ORIGIN + url.pathname);

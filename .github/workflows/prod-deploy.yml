@@ -1,7 +1,8 @@
 # Production deploy: runs when site changes land on main (i.e. a PR is merged,
-# or the owner pushes directly). Deploys the live channel of both hosting
-# sites, so gw-church.org updates and gw-church-preprod.web.app stays a
-# mirror of main.
+# or the owner pushes directly). deploy_prod targets gw-church.org; mirror and
+# smoke then run in parallel. The smoke job depends only on deploy_prod, so a
+# mirror failure cannot suppress verification of a successful production release,
+# and a failed production deployment cannot trigger live smoke tests.
 name: Deploy to production
 
 on:
@@ -13,7 +14,8 @@ on:
       - "firebase.json"
 
 jobs:
-  deploy:
+  deploy_prod:
+    name: Deploy production (gw-church.org)
     runs-on: ubuntu-latest
     permissions:
       checks: write
@@ -28,6 +30,16 @@ jobs:
           projectId: gw-church
           target: prod
           channelId: live
+
+  mirror:
+    name: Sync preprod mirror (gw-church-preprod.web.app)
+    needs: [deploy_prod]
+    runs-on: ubuntu-latest
+    permissions:
+      checks: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
       - name: Sync preprod mirror (gw-church-preprod.web.app)
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
@@ -39,19 +51,23 @@ jobs:
 
   smoke:
     name: Production smoke tests
-    needs: [deploy]
+    needs: [deploy_prod]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Unit tests
         run: node tests/smoke/test.mjs
       - name: Install Playwright Chromium
         run: |
           npm install --prefix tests/smoke --no-save --ignore-scripts --no-audit playwright@1.56.1
           tests/smoke/node_modules/.bin/playwright install chromium
+      - name: Failure fixture check
+        run: node tests/smoke/failure-test.mjs
       - name: Fixture check
         run: node tests/smoke/run.mjs --fixtures
       - name: Smoke test production
