@@ -40,7 +40,9 @@ export async function inspect(page, origin, mobile, slug, expected) {
   check([origin + '/embeds/' + slug, origin + '/embeds/' + slug + '.html'].includes(frame.url()), 'frame URL');
   await frame.evaluate(() => document.fonts.ready.then(() => true));
   await frame.waitForFunction(() => document.documentElement.scrollHeight <= innerHeight + 1);
-  check(await iframe.isVisible() && await frame.evaluate(fits), 'frame layout');
+  check(await iframe.isVisible() && await frame.evaluate(fits) && await iframe.evaluate(el =>
+    Math.abs(el.clientWidth - el.parentElement.clientWidth) <= 1
+  ), 'frame layout');
   check(await frame.locator('.day span').evaluateAll(days => days.every(d =>
     d.checkVisibility({ visibilityProperty: true }) && d.getBoundingClientRect().width > 0
   )), 'frame layout');

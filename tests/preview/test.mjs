@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
-import { digest, previewOrigin, schedule } from './check.mjs';
+import { digest, plans, previewOrigin, schedule } from './check.mjs';
 
+// A missing baseline must not silently remove a plan from both browser runs.
+assert.deepEqual(Object.fromEntries(Object.entries(plans).map(([slug, [n]]) => [slug, n])), {
+  'john-reading-plan': 5, 'luke-reading-plan': 9, 'mark-reading-plan': 7,
+  'matthew-reading-plan': 14, 'the-gospel-takes-root': 14,
+});
 const host = 'https://gw-church-preprod--pr7-example.web.app';
 assert.equal(previewOrigin(host + '/'), host);
 for (const bad of [undefined, '', host + '.invalid', host + '/path', host + '?q=x',
