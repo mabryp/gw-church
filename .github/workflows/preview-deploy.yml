@@ -1,6 +1,10 @@
 # PR preview: every pull request that touches the site gets its own temporary
 # preview URL (a Firebase preview channel on the gw-church-preprod site).
 # The action posts the URL as a comment on the PR. Channels expire in 7 days.
+#
+# Gate: both the privacy check and the Grok security verdict must pass before
+# any preview is deployed.  The security job fetches check_security.py from
+# origin/main so a PR cannot bypass the check by modifying the script.
 name: Deploy PR preview
 
 on:
@@ -28,8 +32,49 @@ jobs:
           python3 -I .github/check_privacy.py --test
           python3 -I .github/check_privacy.py "$BASE"
 
-  preview:
+  security:
+    name: Grok security verdict
     needs: privacy
+    # Same-repo PRs only — forks have no secret access and cannot deploy.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Use check_security.py from origin/main so this PR cannot weaken the
+      # check by modifying the script.  Falls back to the PR version only on
+      # the bootstrap merge (when the script does not yet exist on main).
+      - name: Load trusted check_security.py from main
+        run: |
+          if git show origin/main:.github/check_security.py > /tmp/check_security.py 2>/dev/null; then
+            echo "Using check_security.py from origin/main"
+          else
+            echo "::warning::check_security.py not on main yet (bootstrap); using PR version"
+            cp .github/check_security.py /tmp/check_security.py
+          fi
+      - name: Test redaction and call Grok security API
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+        run: |
+          python3 -I /tmp/check_security.py --test
+          python3 -I /tmp/check_security.py "$BASE"
+      - name: Upload verdict artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-verdict
+          path: security-verdict.json
+          if-no-files-found: ignore
+
+  preview:
+    needs: [privacy, security]
     # PRs from forks don't get the secret; only same-repo branches deploy.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
