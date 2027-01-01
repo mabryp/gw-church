@@ -1,0 +1,22 @@
+name: Privacy checks
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  privacy:
+    name: Member privacy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Test detector and inspect public changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 -I .github/check_privacy.py --test
+          python3 -I .github/check_privacy.py "$BASE"
